@@ -5,6 +5,8 @@
 
 export type ToolName = 'select' | 'rect' | 'ellipse' | 'text' | 'sticky'
 
+export type TextAlign = 'left' | 'center' | 'right'
+
 // Shared geometry ----------------------------------------------------------------
 
 export interface Rect {
@@ -35,33 +37,50 @@ interface BaseShape {
   height: number
 }
 
+/**
+ * Mixed in on every shape that can carry text.
+ * Optional on rect/ellipse, required on text/sticky.
+ */
+export interface TextProps {
+  text: string
+  fontSize: number
+  align: TextAlign
+}
+
 export interface RectShape extends BaseShape {
   type: 'rect'
   fill: string
   stroke: string
+  // Optional label inside the shape
+  text?: string
+  fontSize?: number
+  align?: TextAlign
 }
 
 export interface EllipseShape extends BaseShape {
   type: 'ellipse'
   fill: string
   stroke: string
+  // Optional label inside the shape
+  text?: string
+  fontSize?: number
+  align?: TextAlign
 }
 
-export interface TextShape extends BaseShape {
+export interface TextShape extends BaseShape, TextProps {
   type: 'text'
-  text: string
-  fontSize: number
   fill: string
 }
 
-export interface StickyShape extends BaseShape {
+export interface StickyShape extends BaseShape, TextProps {
   type: 'sticky'
-  text: string
-  fontSize: number
   fill: string
 }
 
 export type Shape = RectShape | EllipseShape | TextShape | StickyShape
+
+/** True for shapes that always have text (not just an optional label). */
+export type TextShape_t = TextShape | StickyShape
 
 // Store state types --------------------------------------------------------------
 

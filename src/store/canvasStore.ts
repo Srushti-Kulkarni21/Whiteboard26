@@ -9,7 +9,11 @@
  */
 
 import { create } from 'zustand'
-import type { Shape, ShapeMap, ShapePatch, Viewport, ToolName, SelectionState, HandleIndex, RectShape, EllipseShape, TextShape, StickyShape } from '../lib/types'
+import type {
+  Shape, ShapeMap, ShapePatch, Viewport, ToolName, SelectionState, HandleIndex,
+  RectShape, EllipseShape, TextShape, StickyShape, TextAlign,
+} from '../lib/types'
+import { DEFAULT_SHAPE_FONT_SIZE, DEFAULT_TEXT_FONT_SIZE, DEFAULT_STICKY_FONT_SIZE } from '../lib/textHelpers'
 
 function nanoid(): string {
   return Math.random().toString(36).slice(2, 10) + Date.now().toString(36)
@@ -22,8 +26,8 @@ function nanoid(): string {
 const DEFAULTS = {
   rect:    { fill: '#ffffff', stroke: '#1a1a2e' },
   ellipse: { fill: '#ffffff', stroke: '#1a1a2e' },
-  text:    { fill: '#1a1a2e', fontSize: 16 },
-  sticky:  { fill: '#fef08a', fontSize: 14 },
+  text:    { fill: '#1a1a2e' },
+  sticky:  { fill: '#fef08a' },
 } as const
 
 // ---------------------------------------------------------------------------
@@ -44,6 +48,12 @@ export interface CanvasState {
   // Selection
   selection: SelectionState
 
+  // Text editing — separate from selection so the handle field stays clean
+  isEditing: boolean
+  /** If non-null, the editor is pre-filled with this string instead of the
+   *  shape's current text. Used when typing a char starts editing. */
+  editingInitialValue: string | null
+
   // Actions — shapes
   addShape: (shape: Omit<Shape, 'id'>) => string
   updateShape: (id: string, patch: ShapePatch) => void
@@ -58,6 +68,10 @@ export interface CanvasState {
 
   // Actions — selection
   setSelection: (id: string | null, handle?: HandleIndex | null) => void
+
+  // Actions — text editing
+  startEditing: (id: string, initialValue?: string) => void
+  stopEditing: () => void
 }
 
 export const useCanvasStore = create<CanvasState>()((set) => ({
@@ -66,6 +80,8 @@ export const useCanvasStore = create<CanvasState>()((set) => ({
   viewport: { x: 0, y: 0, zoom: 1 },
   activeTool: 'select',
   selection: { id: null, handle: null },
+  isEditing: false,
+  editingInitialValue: null,
 
   // -------------------------------------------------------------------------
   // Shape actions
@@ -87,12 +103,7 @@ export const useCanvasStore = create<CanvasState>()((set) => ({
       if (!existing) return s
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const merged = { ...existing, ...(patch as Record<string, unknown>) } as Shape
-      return {
-        shapeMap: {
-          ...s.shapeMap,
-          [id]: merged,
-        },
-      }
+      return { shapeMap: { ...s.shapeMap, [id]: merged } }
     })
   },
 
@@ -102,8 +113,9 @@ export const useCanvasStore = create<CanvasState>()((set) => ({
       return {
         shapeMap: rest,
         shapeIds: s.shapeIds.filter((sid) => sid !== id),
-        selection:
-          s.selection.id === id ? { id: null, handle: null } : s.selection,
+        selection: s.selection.id === id ? { id: null, handle: null } : s.selection,
+        isEditing: s.selection.id === id ? false : s.isEditing,
+        editingInitialValue: s.selection.id === id ? null : s.editingInitialValue,
       }
     })
   },
@@ -127,7 +139,7 @@ export const useCanvasStore = create<CanvasState>()((set) => ({
   // -------------------------------------------------------------------------
 
   setActiveTool: (tool) => {
-    set({ activeTool: tool, selection: { id: null, handle: null } })
+    set({ activeTool: tool, selection: { id: null, handle: null }, isEditing: false, editingInitialValue: null })
   },
 
   // -------------------------------------------------------------------------
@@ -135,12 +147,34 @@ export const useCanvasStore = create<CanvasState>()((set) => ({
   // -------------------------------------------------------------------------
 
   setSelection: (id, handle = null) => {
-    set({ selection: { id, handle } })
+    set((s) => ({
+      selection: { id, handle },
+      // Changing selection while editing commits implicitly (the textarea
+      // blur fires first anyway, but guard here to be safe)
+      isEditing: s.isEditing && s.selection.id === id ? s.isEditing : false,
+      editingInitialValue: null,
+    }))
+  },
+
+  // -------------------------------------------------------------------------
+  // Text-editing actions
+  // -------------------------------------------------------------------------
+
+  startEditing: (id, initialValue) => {
+    set((s) => ({
+      selection: { id, handle: s.selection.id === id ? s.selection.handle : null },
+      isEditing: true,
+      editingInitialValue: initialValue ?? null,
+    }))
+  },
+
+  stopEditing: () => {
+    set({ isEditing: false, editingInitialValue: null })
   },
 }))
 
 // ---------------------------------------------------------------------------
-// Helpers for creating shape payloads with defaults applied
+// Shape payload factories
 // ---------------------------------------------------------------------------
 
 export function makeRectPayload(
@@ -158,8 +192,10 @@ export function makeEllipsePayload(
 export function makeTextPayload(x: number, y: number): Omit<TextShape, 'id'> {
   return {
     type: 'text', x, y,
-    width: 160, height: 32,
-    text: 'Text',
+    width: 160, height: 36,
+    text: '',
+    fontSize: DEFAULT_TEXT_FONT_SIZE,
+    align: 'left',
     ...DEFAULTS.text,
   }
 }
@@ -168,7 +204,15 @@ export function makeStickyPayload(x: number, y: number): Omit<StickyShape, 'id'>
   return {
     type: 'sticky', x, y,
     width: 200, height: 200,
-    text: 'Note',
+    text: '',
+    fontSize: DEFAULT_STICKY_FONT_SIZE,
+    align: 'center',
     ...DEFAULTS.sticky,
   }
+}
+
+// Not exported — used internally. Kept here to co-locate defaults.
+export const SHAPE_LABEL_DEFAULTS: { fontSize: number; align: TextAlign } = {
+  fontSize: DEFAULT_SHAPE_FONT_SIZE,
+  align: 'center',
 }
