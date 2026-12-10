@@ -11,7 +11,14 @@
  * Commit paths:
  *   • Escape             → commit and stop editing
  *   • Blur (click away)  → commit and stop editing
- *   • Enter              → newline (normal textarea behaviour)
+ *   • Enter              → newline inside the editor (does NOT close)
+ *
+ * Why reads go through the store ref, not React state
+ * ---------------------------------------------------
+ * `commit()` must read the *current* shapeId and text at the moment it runs,
+ * not at the moment this component rendered. Using `useCanvasStore.getState()`
+ * bypasses the stale-closure problem entirely. `valueRef` plays the same
+ * role for the textarea value.
  */
 
 import { useEffect, useRef } from 'react'
@@ -31,83 +38,82 @@ interface TextEditorProps {
 }
 
 export function TextEditor({ viewport }: TextEditorProps) {
-  const selection      = useCanvasStore((s) => s.selection)
-  const isEditing      = useCanvasStore((s) => s.isEditing)
-  const initialValue   = useCanvasStore((s) => s.editingInitialValue)
-  const shapeMap       = useCanvasStore((s) => s.shapeMap)
-  const updateShape    = useCanvasStore((s) => s.updateShape)
-  const stopEditing    = useCanvasStore((s) => s.stopEditing)
+  const isEditing    = useCanvasStore((s) => s.isEditing)
+  const selectionId  = useCanvasStore((s) => s.selection.id)
+  const initialValue = useCanvasStore((s) => s.editingInitialValue)
+  const shapeMap     = useCanvasStore((s) => s.shapeMap)
 
-  const textareaRef = useRef<HTMLTextAreaElement>(null)
-  // Track the value imperatively so we can commit on blur without stale closure
-  const valueRef = useRef<string>('')
+  const textareaRef  = useRef<HTMLTextAreaElement>(null)
+  // The latest text value — updated on every keystroke so commit() always
+  // sees the current content regardless of when it's called.
+  const valueRef     = useRef<string>('')
+  // Guard against double-commit (blur can fire after Escape has already committed).
+  const committedRef = useRef<boolean>(false)
 
-  const shape = (isEditing && selection.id) ? shapeMap[selection.id] : undefined
+  const shape = (isEditing && selectionId) ? shapeMap[selectionId] : undefined
 
-  // Autofocus + initial selection when editing starts
+  // -----------------------------------------------------------------
+  // Autofocus & seed the textarea when editing begins
+  // -----------------------------------------------------------------
   useEffect(() => {
     if (!isEditing || !textareaRef.current || !shape) return
+
+    committedRef.current = false          // reset guard for this editing session
     const ta = textareaRef.current
 
-    // If we have a pre-filled initial character (typing started editing),
-    // put the cursor at the end of that char. Otherwise select all.
     if (initialValue !== null) {
+      // User started typing — replace shape text with that first character
       ta.value = initialValue
-      const len = initialValue.length
-      ta.setSelectionRange(len, len)
+      ta.setSelectionRange(initialValue.length, initialValue.length)
     } else {
+      // Double-click / Enter to edit — show existing text, select all
       ta.value = getShapeText(shape)
       ta.select()
     }
     valueRef.current = ta.value
     ta.focus()
-  // We only want this to run when isEditing flips to true, not on every render.
+  // Intentional: only re-run when an editing session starts (isEditing + id)
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isEditing, selection.id])
+  }, [isEditing, selectionId])
 
   if (!isEditing || !shape) return null
 
-  // -------------------------------------------------------------------------
-  // Geometry — position textarea to match shape in screen space
-  // -------------------------------------------------------------------------
+  // -----------------------------------------------------------------
+  // Commit — read current id and value from refs, never from closure
+  // -----------------------------------------------------------------
+  function commit() {
+    if (committedRef.current) return      // already committed this session
+    committedRef.current = true
+
+    // Read the live store state so we never use a stale closed-over id
+    const { selection, updateShape, stopEditing } = useCanvasStore.getState()
+    if (selection.id) {
+      updateShape(selection.id, { text: valueRef.current })
+    }
+    stopEditing()
+  }
+
+  // -----------------------------------------------------------------
+  // Geometry — match textarea position to the shape in screen space
+  // -----------------------------------------------------------------
   const { x: sx, y: sy } = worldToScreen(shape.x, shape.y, viewport)
   const sw = shape.width  * viewport.zoom
   const sh = shape.height * viewport.zoom
 
-  // Padding and effective text area
-  const pad = shapePadding(shape.type) * viewport.zoom
-  // For ellipses, inset horizontally further so text sits in the inscribed rect
+  const pad  = shapePadding(shape.type) * viewport.zoom
   const hPad = shape.type === 'ellipse'
-    ? ((sw - ellipseTextWidth(shape.width) * viewport.zoom) / 2)
+    ? (sw - ellipseTextWidth(shape.width) * viewport.zoom) / 2
     : pad
   const vPad = shape.type === 'ellipse' ? pad * 1.5 : pad
 
-  const editorLeft   = sx + hPad
-  const editorTop    = sy + vPad
-  const editorWidth  = sw - hPad * 2
-  const editorHeight = sh - vPad * 2
-
-  // -------------------------------------------------------------------------
-  // Visual style
-  // -------------------------------------------------------------------------
-  const fontSize = getShapeFontSize(shape) * viewport.zoom
-  const align    = resolveAlign(shape)
-  // Contrast-aware text colour. For text/sticky the fill IS the background of
-  // the editor area; for rect/ellipse it's the shape fill.
-  const textColor = (() => {
-    if (shape.type === 'text') return (shape as { fill: string }).fill
-    return autoTextColor((shape as { fill: string }).fill)
-  })()
-
-  // -------------------------------------------------------------------------
-  // Commit logic
-  // -------------------------------------------------------------------------
-  function commit() {
-    if (!selection.id) return
-    const value = valueRef.current
-    updateShape(selection.id, { text: value })
-    stopEditing()
-  }
+  // -----------------------------------------------------------------
+  // Style
+  // -----------------------------------------------------------------
+  const fontSize  = getShapeFontSize(shape) * viewport.zoom
+  const align     = resolveAlign(shape)
+  const textColor = shape.type === 'text'
+    ? (shape as { fill: string }).fill
+    : autoTextColor((shape as { fill: string }).fill)
 
   return (
     <textarea
@@ -115,20 +121,19 @@ export function TextEditor({ viewport }: TextEditorProps) {
       onChange={(e) => { valueRef.current = e.target.value }}
       onBlur={commit}
       onKeyDown={(e) => {
-        // Stop all key events from bubbling to the canvas (prevents Delete/space etc.)
-        e.stopPropagation()
+        e.stopPropagation()           // keep canvas shortcuts silent while editing
         if (e.key === 'Escape') {
           e.preventDefault()
           commit()
         }
-        // Enter: allow normal newline (do not close editor)
+        // Enter → newline (default textarea behaviour, editor stays open)
       }}
       style={{
         position: 'absolute',
-        left: editorLeft,
-        top: editorTop,
-        width: Math.max(1, editorWidth),
-        height: Math.max(1, editorHeight),
+        left:   sx + hPad,
+        top:    sy + vPad,
+        width:  Math.max(1, sw - hPad * 2),
+        height: Math.max(1, sh - vPad * 2),
         fontSize,
         fontFamily: 'inherit',
         lineHeight: 1.4,
@@ -145,8 +150,6 @@ export function TextEditor({ viewport }: TextEditorProps) {
         overflowWrap: 'break-word',
         zIndex: 20,
         cursor: 'text',
-        // Clip text that overflows — matches shape clipping in Konva
-        display: 'block',
       }}
     />
   )
