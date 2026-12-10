@@ -1,14 +1,19 @@
 /**
  * Zustand store for the entire canvas state.
  *
- * Shapes are stored as:
+ * Shape storage:
  *   shapeMap: Record<id, Shape>   — O(1) lookup
  *   shapeIds: string[]            — ordered array controlling z-order (back → front)
  *
- * Viewport and active tool live here too so any component can read them.
+ * Undo/redo:
+ *   Every user-visible mutation goes through a Command pushed onto `history`.
+ *   Live drag/resize updates use `updateShape` (silent, no history entry).
+ *   Commits (pointer-up, text blur) call `commitShape` / `commitAdd` /
+ *   `commitDelete` which push to history.
  */
 
 import { create } from 'zustand'
+import { History } from '../lib/history'
 import type {
   Shape, ShapeMap, ShapePatch, Viewport, ToolName, SelectionState, HandleIndex,
   RectShape, EllipseShape, TextShape, StickyShape, TextAlign,
@@ -19,10 +24,6 @@ function nanoid(): string {
   return Math.random().toString(36).slice(2, 10) + Date.now().toString(36)
 }
 
-// ---------------------------------------------------------------------------
-// Default shape styles
-// ---------------------------------------------------------------------------
-
 const DEFAULTS = {
   rect:    { fill: '#ffffff', stroke: '#1a1a2e' },
   ellipse: { fill: '#ffffff', stroke: '#1a1a2e' },
@@ -31,150 +32,218 @@ const DEFAULTS = {
 } as const
 
 // ---------------------------------------------------------------------------
-// Store shape
+// Store interface
 // ---------------------------------------------------------------------------
 
 export interface CanvasState {
-  // Shapes
   shapeMap: ShapeMap
   shapeIds: string[]
-
-  // Viewport
   viewport: Viewport
-
-  // Tool
   activeTool: ToolName
-
-  // Selection
   selection: SelectionState
-
-  // Text editing — separate from selection so the handle field stays clean
   isEditing: boolean
-  /** If non-null, the editor is pre-filled with this string instead of the
-   *  shape's current text. Used when typing a char starts editing. */
   editingInitialValue: string | null
+  history: History
 
-  // Actions — shapes
-  addShape: (shape: Omit<Shape, 'id'>) => string
+  // ---- Silent updates (no history) ----------------------------------------
+  /** Live-update during drag/resize. Never pushed to history. */
   updateShape: (id: string, patch: ShapePatch) => void
-  deleteShape: (id: string) => void
-  bringToFront: (id: string) => void
-
-  // Actions — viewport
   setViewport: (vp: Partial<Viewport>) => void
-
-  // Actions — tool
   setActiveTool: (tool: ToolName) => void
-
-  // Actions — selection
   setSelection: (id: string | null, handle?: HandleIndex | null) => void
-
-  // Actions — text editing
   startEditing: (id: string, initialValue?: string) => void
   stopEditing: () => void
+
+  // ---- Committed mutations (push to history) -------------------------------
+  /** Add a shape and push an undoable command. Returns the new id. */
+  commitAdd: (shape: Omit<Shape, 'id'>) => string
+  /** Commit the final state of a shape after a drag/resize/text-edit. */
+  commitShape: (id: string, patch: ShapePatch) => void
+  /** Delete a shape and push an undoable command. */
+  commitDelete: (id: string) => void
+
+  // ---- Undo / redo ---------------------------------------------------------
+  undo: () => void
+  redo: () => void
+  canUndo: () => boolean
+  canRedo: () => boolean
+
+  // ---- Internal (used by history commands) ---------------------------------
+  _addShapeRaw: (shape: Shape) => void
+  _removeShapeRaw: (id: string) => void
+  _updateShapeRaw: (id: string, patch: ShapePatch) => void
 }
 
-export const useCanvasStore = create<CanvasState>()((set) => ({
-  shapeMap: {},
-  shapeIds: [],
-  viewport: { x: 0, y: 0, zoom: 1 },
-  activeTool: 'select',
-  selection: { id: null, handle: null },
-  isEditing: false,
-  editingInitialValue: null,
+// ---------------------------------------------------------------------------
+// Store implementation
+// ---------------------------------------------------------------------------
 
-  // -------------------------------------------------------------------------
-  // Shape actions
-  // -------------------------------------------------------------------------
+export const useCanvasStore = create<CanvasState>()((set, get) => {
+  const history = new History()
 
-  addShape: (shapeWithoutId) => {
-    const id = nanoid()
-    const shape = { ...shapeWithoutId, id } as Shape
-    set((s) => ({
-      shapeMap: { ...s.shapeMap, [id]: shape },
-      shapeIds: [...s.shapeIds, id],
-    }))
-    return id
-  },
+  return {
+    shapeMap: {},
+    shapeIds: [],
+    viewport: { x: 0, y: 0, zoom: 1 },
+    activeTool: 'select',
+    selection: { id: null, handle: null },
+    isEditing: false,
+    editingInitialValue: null,
+    history,
 
-  updateShape: (id, patch) => {
-    set((s) => {
-      const existing = s.shapeMap[id]
-      if (!existing) return s
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const merged = { ...existing, ...(patch as Record<string, unknown>) } as Shape
-      return { shapeMap: { ...s.shapeMap, [id]: merged } }
-    })
-  },
+    // -------------------------------------------------------------------------
+    // Internal raw mutations — called by history commands directly
+    // -------------------------------------------------------------------------
 
-  deleteShape: (id) => {
-    set((s) => {
-      const { [id]: _removed, ...rest } = s.shapeMap
-      return {
-        shapeMap: rest,
-        shapeIds: s.shapeIds.filter((sid) => sid !== id),
-        selection: s.selection.id === id ? { id: null, handle: null } : s.selection,
-        isEditing: s.selection.id === id ? false : s.isEditing,
-        editingInitialValue: s.selection.id === id ? null : s.editingInitialValue,
+    _addShapeRaw: (shape) => {
+      set((s) => ({
+        shapeMap: { ...s.shapeMap, [shape.id]: shape },
+        shapeIds: [...s.shapeIds, shape.id],
+      }))
+    },
+
+    _removeShapeRaw: (id) => {
+      set((s) => {
+        const { [id]: _removed, ...rest } = s.shapeMap
+        return {
+          shapeMap: rest,
+          shapeIds: s.shapeIds.filter((sid) => sid !== id),
+          selection: s.selection.id === id ? { id: null, handle: null } : s.selection,
+          isEditing: s.selection.id === id ? false : s.isEditing,
+          editingInitialValue: s.selection.id === id ? null : s.editingInitialValue,
+        }
+      })
+    },
+
+    _updateShapeRaw: (id, patch) => {
+      set((s) => {
+        const existing = s.shapeMap[id]
+        if (!existing) return s
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const merged = { ...existing, ...(patch as Record<string, unknown>) } as Shape
+        return { shapeMap: { ...s.shapeMap, [id]: merged } }
+      })
+    },
+
+    // -------------------------------------------------------------------------
+    // Silent live update (drag/resize frames) — no history
+    // -------------------------------------------------------------------------
+
+    updateShape: (id, patch) => {
+      get()._updateShapeRaw(id, patch)
+    },
+
+    // -------------------------------------------------------------------------
+    // Committed mutations — push undoable commands
+    // -------------------------------------------------------------------------
+
+    commitAdd: (shapeWithoutId) => {
+      const id = nanoid()
+      const shape = { ...shapeWithoutId, id } as Shape
+      const { _addShapeRaw, _removeShapeRaw } = get()
+      history.push({
+        label: `add ${shape.type}`,
+        do:   () => { _addShapeRaw(shape) },
+        undo: () => { _removeShapeRaw(id) },
+      })
+      return id
+    },
+
+    commitDelete: (id) => {
+      const shape = get().shapeMap[id]
+      if (!shape) return
+      const { shapeIds } = get()
+      const idx = shapeIds.indexOf(id)
+      const { _addShapeRaw, _removeShapeRaw } = get()
+      history.push({
+        label: `delete ${shape.type}`,
+        do:   () => { _removeShapeRaw(id) },
+        undo: () => {
+          _addShapeRaw(shape)
+          // Restore original z-order position
+          set((s) => {
+            const ids = s.shapeIds.filter((sid) => sid !== id)
+            ids.splice(idx, 0, id)
+            return { shapeIds: ids }
+          })
+        },
+      })
+    },
+
+    commitShape: (id, patch) => {
+      const before = get().shapeMap[id]
+      if (!before) return
+      // Capture only the keys that are actually changing for a minimal undo patch
+      const afterPatch = patch as Record<string, unknown>
+      const beforePatch: Record<string, unknown> = {}
+      for (const key of Object.keys(afterPatch)) {
+        beforePatch[key] = (before as Record<string, unknown>)[key]
       }
-    })
-  },
+      const { _updateShapeRaw } = get()
+      history.push({
+        label: `update ${before.type}`,
+        do:   () => { _updateShapeRaw(id, afterPatch as ShapePatch) },
+        undo: () => { _updateShapeRaw(id, beforePatch as ShapePatch) },
+      })
+    },
 
-  bringToFront: (id) => {
-    set((s) => ({
-      shapeIds: [...s.shapeIds.filter((sid) => sid !== id), id],
-    }))
-  },
+    // -------------------------------------------------------------------------
+    // Undo / redo
+    // -------------------------------------------------------------------------
 
-  // -------------------------------------------------------------------------
-  // Viewport actions
-  // -------------------------------------------------------------------------
+    undo: () => { history.undo(); set({}) },   // set({}) triggers re-render
+    redo: () => { history.redo(); set({}) },
+    canUndo: () => history.canUndo,
+    canRedo: () => history.canRedo,
 
-  setViewport: (vp) => {
-    set((s) => ({ viewport: { ...s.viewport, ...vp } }))
-  },
+    // -------------------------------------------------------------------------
+    // Viewport
+    // -------------------------------------------------------------------------
 
-  // -------------------------------------------------------------------------
-  // Tool actions
-  // -------------------------------------------------------------------------
+    setViewport: (vp) => {
+      set((s) => ({ viewport: { ...s.viewport, ...vp } }))
+    },
 
-  setActiveTool: (tool) => {
-    set({ activeTool: tool, selection: { id: null, handle: null }, isEditing: false, editingInitialValue: null })
-  },
+    // -------------------------------------------------------------------------
+    // Tool
+    // -------------------------------------------------------------------------
 
-  // -------------------------------------------------------------------------
-  // Selection actions
-  // -------------------------------------------------------------------------
+    setActiveTool: (tool) => {
+      set({ activeTool: tool, selection: { id: null, handle: null }, isEditing: false, editingInitialValue: null })
+    },
 
-  setSelection: (id, handle = null) => {
-    set((s) => ({
-      selection: { id, handle },
-      // Changing selection while editing commits implicitly (the textarea
-      // blur fires first anyway, but guard here to be safe)
-      isEditing: s.isEditing && s.selection.id === id ? s.isEditing : false,
-      editingInitialValue: null,
-    }))
-  },
+    // -------------------------------------------------------------------------
+    // Selection
+    // -------------------------------------------------------------------------
 
-  // -------------------------------------------------------------------------
-  // Text-editing actions
-  // -------------------------------------------------------------------------
+    setSelection: (id, handle = null) => {
+      set((s) => ({
+        selection: { id, handle },
+        isEditing: s.isEditing && s.selection.id === id ? s.isEditing : false,
+        editingInitialValue: null,
+      }))
+    },
 
-  startEditing: (id, initialValue) => {
-    set((s) => ({
-      selection: { id, handle: s.selection.id === id ? s.selection.handle : null },
-      isEditing: true,
-      editingInitialValue: initialValue ?? null,
-    }))
-  },
+    // -------------------------------------------------------------------------
+    // Text editing
+    // -------------------------------------------------------------------------
 
-  stopEditing: () => {
-    set({ isEditing: false, editingInitialValue: null })
-  },
-}))
+    startEditing: (id, initialValue) => {
+      set((s) => ({
+        selection: { id, handle: s.selection.id === id ? s.selection.handle : null },
+        isEditing: true,
+        editingInitialValue: initialValue ?? null,
+      }))
+    },
+
+    stopEditing: () => {
+      set({ isEditing: false, editingInitialValue: null })
+    },
+  }
+})
 
 // ---------------------------------------------------------------------------
-// Shape payload factories
+// Payload factories
 // ---------------------------------------------------------------------------
 
 export function makeRectPayload(
@@ -211,7 +280,6 @@ export function makeStickyPayload(x: number, y: number): Omit<StickyShape, 'id'>
   }
 }
 
-// Not exported — used internally. Kept here to co-locate defaults.
 export const SHAPE_LABEL_DEFAULTS: { fontSize: number; align: TextAlign } = {
   fontSize: DEFAULT_SHAPE_FONT_SIZE,
   align: 'center',

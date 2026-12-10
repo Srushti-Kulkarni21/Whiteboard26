@@ -96,8 +96,9 @@ export function TextEditor({ viewport }: TextEditorProps) {
 
     const id = editingIdRef.current
     if (id) {
-      const { updateShape, stopEditing } = useCanvasStore.getState()
-      updateShape(id, { text: valueRef.current })
+      const { commitShape, stopEditing } = useCanvasStore.getState()
+      // commitShape captures the before-state from the store, then applies patch
+      commitShape(id, { text: valueRef.current })
       console.log(
         '[TextEditor] committed text to shape', id,
         '→', JSON.stringify(valueRef.current),

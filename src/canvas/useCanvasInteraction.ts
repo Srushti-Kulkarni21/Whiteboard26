@@ -1,8 +1,8 @@
 /**
  * All pointer/keyboard/wheel interaction logic for the canvas.
  *
- * Returns event handlers to attach to the stage container div.
- * Keeps CanvasStage.tsx free of event-handling logic.
+ * Live drag frames call updateShape (silent, no history).
+ * Final committed values call commitShape / commitAdd / commitDelete.
  */
 
 import { useCallback, useRef } from 'react'
@@ -14,45 +14,38 @@ import {
   screenToWorld, zoomAroundPoint,
   hitTestShape, hitTestHandle, applyHandleResize,
 } from '../lib/transform'
-import type { HandleIndex } from '../lib/types'
+import type { HandleIndex, ShapePatch } from '../lib/types'
 
-const MIN_DRAG_SIZE = 4 // px — ignore accidental sub-pixel drags
+const MIN_DRAG_SIZE = 4
 
-/** Returns true if the shape type can hold text at all. */
 function shapeIsEditable(type: string): boolean {
   return type === 'text' || type === 'sticky' || type === 'rect' || type === 'ellipse'
 }
 
-/** True when a keyboard event is happening inside a text input / textarea. */
 function isEditingText(e: React.KeyboardEvent): boolean {
   const t = e.target as HTMLElement
   return t.tagName === 'TEXTAREA' || t.tagName === 'INPUT' || t.isContentEditable
 }
 
-/** True if `key` is a single printable character (not a modifier or control key). */
 function isPrintable(key: string): boolean {
   return key.length === 1
 }
 
 export function useCanvasInteraction() {
-  // -------------------------------------------------------------------------
-  // Refs for drag state (not React state — avoids re-renders during drag)
-  // -------------------------------------------------------------------------
   const drag = useRef<{
     type: 'pan' | 'create' | 'move' | 'resize'
     startScreenX: number
     startScreenY: number
     startWorldX: number
     startWorldY: number
-    // pan
     startVpX?: number
     startVpY?: number
-    // create / move / resize
     shapeId?: string
+    // snapshot of shape state at drag-start, for committing the final delta
     shapeOrigX?: number
     shapeOrigY?: number
-    handle?: HandleIndex
     origBounds?: { x: number; y: number; width: number; height: number }
+    handle?: HandleIndex
   } | null>(null)
 
   const spaceDown = useRef(false)
@@ -63,20 +56,42 @@ export function useCanvasInteraction() {
   const onKeyDown = useCallback((e: React.KeyboardEvent<HTMLDivElement>) => {
     if (isEditingText(e)) return
 
+    // Space → pan mode
     if (e.code === 'Space' && e.target === e.currentTarget) {
       e.preventDefault()
       spaceDown.current = true
       return
     }
 
-    const { selection, shapeMap, deleteShape, startEditing } = useCanvasStore.getState()
+    const { selection, shapeMap, commitDelete, startEditing, undo, redo, setActiveTool } =
+      useCanvasStore.getState()
 
+    // Undo / Redo
+    if ((e.ctrlKey || e.metaKey) && e.key === 'z' && !e.shiftKey) {
+      e.preventDefault(); undo(); return
+    }
+    if ((e.ctrlKey || e.metaKey) && (e.key === 'y' || (e.key === 'z' && e.shiftKey))) {
+      e.preventDefault(); redo(); return
+    }
+
+    // Tool shortcuts
+    if (!e.ctrlKey && !e.metaKey && !e.altKey) {
+      switch (e.key.toLowerCase()) {
+        case 'v': e.preventDefault(); setActiveTool('select');  return
+        case 'r': e.preventDefault(); setActiveTool('rect');    return
+        case 'e': e.preventDefault(); setActiveTool('ellipse'); return
+        case 't': e.preventDefault(); setActiveTool('text');    return
+        case 's': e.preventDefault(); setActiveTool('sticky');  return
+      }
+    }
+
+    // Delete / Backspace
     if (e.key === 'Delete' || e.key === 'Backspace') {
-      if (selection.id) deleteShape(selection.id)
+      if (selection.id) commitDelete(selection.id)
       return
     }
 
-    // Enter or any printable character while a shape is selected → start editing
+    // Enter or printable char → start editing selected shape
     if (selection.id) {
       const shape = shapeMap[selection.id]
       if (shape && shapeIsEditable(shape.type)) {
@@ -86,8 +101,6 @@ export function useCanvasInteraction() {
           return
         }
         if (isPrintable(e.key) && !e.ctrlKey && !e.metaKey) {
-          // Start editing with the pressed character as the initial value,
-          // replacing the existing text (matches Figma / Miro UX).
           e.preventDefault()
           startEditing(selection.id, e.key)
           return
@@ -101,7 +114,7 @@ export function useCanvasInteraction() {
   }, [])
 
   // -------------------------------------------------------------------------
-  // Wheel — zoom + pan
+  // Wheel
   // -------------------------------------------------------------------------
   const onWheel = useCallback((e: React.WheelEvent<HTMLDivElement>) => {
     e.preventDefault()
@@ -109,7 +122,6 @@ export function useCanvasInteraction() {
     const rect = e.currentTarget.getBoundingClientRect()
     const sx = e.clientX - rect.left
     const sy = e.clientY - rect.top
-
     if (e.ctrlKey || e.metaKey) {
       const factor = e.deltaY < 0 ? 1.1 : 1 / 1.1
       setViewport(zoomAroundPoint(viewport, factor, sx, sy))
@@ -130,16 +142,13 @@ export function useCanvasInteraction() {
 
     const {
       viewport, activeTool, selection, shapeIds, shapeMap,
-      setSelection, bringToFront, isEditing, stopEditing,
+      setSelection, isEditing, stopEditing,
     } = useCanvasStore.getState()
 
     const rect  = e.currentTarget.getBoundingClientRect()
     const sx    = e.clientX - rect.left
     const sy    = e.clientY - rect.top
     const world = screenToWorld(sx, sy, viewport)
-
-    // If editing and click lands outside the selected shape → commit (blur fires)
-    // We just need to ensure focus moves away; nothing extra needed here.
 
     // Middle mouse or Space → pan
     if (e.button === 1 || spaceDown.current) {
@@ -155,7 +164,6 @@ export function useCanvasInteraction() {
 
     // ---- Select tool -------------------------------------------------------
     if (activeTool === 'select') {
-      // Check resize handle on selected shape first
       if (selection.id && !isEditing) {
         const sel = shapeMap[selection.id]
         if (sel) {
@@ -165,6 +173,7 @@ export function useCanvasInteraction() {
               type: 'resize',
               startScreenX: sx, startScreenY: sy,
               startWorldX: world.x, startWorldY: world.y,
+              shapeId: sel.id,
               handle: h,
               origBounds: { x: sel.x, y: sel.y, width: sel.width, height: sel.height },
             }
@@ -173,17 +182,17 @@ export function useCanvasInteraction() {
         }
       }
 
-      // Hit-test shapes back-to-front
       const hit = [...shapeIds].reverse().find((id) =>
         hitTestShape(shapeMap[id]!, sx, sy, viewport),
       )
 
       if (hit) {
-        // Clicking a different shape while editing commits the current edit
         if (isEditing && hit !== selection.id) stopEditing()
-
         setSelection(hit)
-        bringToFront(hit)
+        // Bring to front silently (no history — z-order changes are not undoable per spec)
+        useCanvasStore.setState((s) => ({
+          shapeIds: [...s.shapeIds.filter((id) => id !== hit), hit],
+        }))
         const s = shapeMap[hit]!
         drag.current = {
           type: 'move',
@@ -205,10 +214,10 @@ export function useCanvasInteraction() {
       const payload = activeTool === 'text'
         ? makeTextPayload(world.x, world.y)
         : makeStickyPayload(world.x, world.y)
-      const { addShape, setActiveTool, startEditing } = useCanvasStore.getState()
-      const id = addShape(payload)
+      const { commitAdd, setActiveTool, startEditing, setSelection } = useCanvasStore.getState()
+      const id = commitAdd(payload)
+      setSelection(id)
       setActiveTool('select')
-      // Immediately open the editor on the new shape
       startEditing(id)
       return
     }
@@ -222,18 +231,17 @@ export function useCanvasInteraction() {
   }, [])
 
   // -------------------------------------------------------------------------
-  // Pointer move
+  // Pointer move — silent live updates
   // -------------------------------------------------------------------------
   const onPointerMove = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
     if (!drag.current) return
     const rect  = e.currentTarget.getBoundingClientRect()
     const sx    = e.clientX - rect.left
     const sy    = e.clientY - rect.top
-    const { viewport, updateShape, addShape, setSelection, activeTool } =
+    const { viewport, updateShape, commitAdd, setSelection, activeTool } =
       useCanvasStore.getState()
     const world = screenToWorld(sx, sy, viewport)
 
-    // Pan
     if (drag.current.type === 'pan') {
       useCanvasStore.getState().setViewport({
         x: (drag.current.startVpX ?? 0) - (sx - drag.current.startScreenX) / viewport.zoom,
@@ -242,7 +250,6 @@ export function useCanvasInteraction() {
       return
     }
 
-    // Create
     if (drag.current.type === 'create') {
       const dxS = Math.abs(sx - drag.current.startScreenX)
       const dyS = Math.abs(sy - drag.current.startScreenY)
@@ -254,19 +261,20 @@ export function useCanvasInteraction() {
       const h = Math.abs(world.y - drag.current.startWorldY)
 
       if (!drag.current.shapeId) {
+        // Create the shape committed (undoable) on first significant move
         const payload = activeTool === 'rect'
           ? makeRectPayload(x, y, w, h)
           : makeEllipsePayload(x, y, w, h)
-        const id = addShape(payload)
+        const id = commitAdd(payload)
         drag.current.shapeId = id
         setSelection(id)
       } else {
+        // Subsequent moves: silent live update
         updateShape(drag.current.shapeId, { x, y, width: w, height: h })
       }
       return
     }
 
-    // Move
     if (drag.current.type === 'move' && drag.current.shapeId) {
       updateShape(drag.current.shapeId, {
         x: (drag.current.shapeOrigX ?? 0) + (world.x - drag.current.startWorldX),
@@ -275,11 +283,8 @@ export function useCanvasInteraction() {
       return
     }
 
-    // Resize
     if (drag.current.type === 'resize' && drag.current.handle && drag.current.origBounds) {
-      const { selection } = useCanvasStore.getState()
-      if (!selection.id) return
-      updateShape(selection.id, applyHandleResize(
+      updateShape(drag.current.shapeId!, applyHandleResize(
         drag.current.origBounds,
         drag.current.handle,
         world.x - drag.current.startWorldX,
@@ -289,30 +294,97 @@ export function useCanvasInteraction() {
   }, [])
 
   // -------------------------------------------------------------------------
-  // Pointer up
+  // Pointer up — commit the final state
   // -------------------------------------------------------------------------
   const onPointerUp = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
     if (!drag.current) return
+    const d = drag.current
+    drag.current = null
 
-    if (drag.current.type === 'create' && drag.current.shapeId) {
+    const { viewport, shapeMap, commitShape, commitDelete, setActiveTool, setSelection } =
+      useCanvasStore.getState()
+
+    if (d.type === 'create' && d.shapeId) {
       const rect = e.currentTarget.getBoundingClientRect()
       const sx   = e.clientX - rect.left
       const sy   = e.clientY - rect.top
-      const dxS  = Math.abs(sx - drag.current.startScreenX)
-      const dyS  = Math.abs(sy - drag.current.startScreenY)
+      const dxS  = Math.abs(sx - d.startScreenX)
+      const dyS  = Math.abs(sy - d.startScreenY)
       if (dxS < MIN_DRAG_SIZE && dyS < MIN_DRAG_SIZE) {
-        useCanvasStore.getState().deleteShape(drag.current.shapeId)
-        useCanvasStore.getState().setSelection(null)
+        // Too small — delete it (commitDelete pushes an undo entry)
+        commitDelete(d.shapeId)
+        setSelection(null)
       } else {
-        useCanvasStore.getState().setActiveTool('select')
+        // Commit final size — the shape already exists; we just need to fix
+        // the history entry's snapshot with the final bounds
+        const shape = shapeMap[d.shapeId]
+        if (shape) {
+          const world = screenToWorld(sx, sy, viewport)
+          const x = Math.min(d.startWorldX, world.x)
+          const y = Math.min(d.startWorldY, world.y)
+          const w = Math.abs(world.x - d.startWorldX)
+          const h = Math.abs(world.y - d.startWorldY)
+          // Update the live shape to final size (silent, commitAdd already pushed history)
+          useCanvasStore.getState().updateShape(d.shapeId, { x, y, width: w, height: h })
+        }
+        setActiveTool('select')
       }
+      return
     }
 
-    drag.current = null
+    if (d.type === 'move' && d.shapeId) {
+      const shape = shapeMap[d.shapeId]
+      if (shape && d.shapeOrigX !== undefined && d.shapeOrigY !== undefined) {
+        const moved: ShapePatch = { x: shape.x, y: shape.y }
+        const original: ShapePatch = { x: d.shapeOrigX, y: d.shapeOrigY }
+        // Only push if actually moved
+        if (shape.x !== d.shapeOrigX || shape.y !== d.shapeOrigY) {
+          commitShape(d.shapeId, moved)
+          // Rewind: undo will restore original. We need to fix the history
+          // entry's before-state. Easier: just push a manual command.
+          // commitShape captures current→before automatically, so we need to
+          // ensure the "before" snapshot is the original position.
+          // Since commitShape reads shapeMap[id] BEFORE the patch, and we
+          // already applied the live move, the before-patch it captures IS
+          // the final position (wrong). Fix: use _updateShapeRaw to restore
+          // original, then commitShape, then updateShape to re-apply final.
+          const { _updateShapeRaw, history } = useCanvasStore.getState()
+          // Pop the bad entry we just pushed
+          // Instead, build the command manually:
+          history.undo() // remove the bad push
+          _updateShapeRaw(d.shapeId, original) // restore so do() can replay
+          history.push({
+            label: 'move',
+            do:   () => { _updateShapeRaw(d.shapeId!, moved) },
+            undo: () => { _updateShapeRaw(d.shapeId!, original) },
+          })
+        }
+      }
+      return
+    }
+
+    if (d.type === 'resize' && d.shapeId && d.origBounds) {
+      const shape = shapeMap[d.shapeId]
+      if (shape) {
+        const finalBounds: ShapePatch = {
+          x: shape.x, y: shape.y, width: shape.width, height: shape.height,
+        }
+        const origBounds: ShapePatch = {
+          x: d.origBounds.x, y: d.origBounds.y,
+          width: d.origBounds.width, height: d.origBounds.height,
+        }
+        const { _updateShapeRaw, history } = useCanvasStore.getState()
+        history.push({
+          label: 'resize',
+          do:   () => { _updateShapeRaw(d.shapeId!, finalBounds) },
+          undo: () => { _updateShapeRaw(d.shapeId!, origBounds) },
+        })
+      }
+    }
   }, [])
 
   // -------------------------------------------------------------------------
-  // Double-click — open inline editor for all shape types
+  // Double-click — open inline editor
   // -------------------------------------------------------------------------
   const onDoubleClick = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
     const { viewport, shapeIds, shapeMap, selection, setSelection, startEditing } =
@@ -321,20 +393,18 @@ export function useCanvasInteraction() {
     const sx   = e.clientX - rect.left
     const sy   = e.clientY - rect.top
 
-    // Find the topmost shape under the cursor
     let targetId = [...shapeIds].reverse().find((id) =>
       hitTestShape(shapeMap[id]!, sx, sy, viewport),
     ) ?? null
 
-    if (!targetId && selection.id && hitTestShape(shapeMap[selection.id]!, sx, sy, viewport)) {
+    if (!targetId && selection.id && shapeMap[selection.id] &&
+        hitTestShape(shapeMap[selection.id]!, sx, sy, viewport)) {
       targetId = selection.id
     }
 
     if (!targetId) return
-
     const shape = shapeMap[targetId]
     if (!shape || !shapeIsEditable(shape.type)) return
-
     if (targetId !== selection.id) setSelection(targetId)
     startEditing(targetId)
   }, [])
