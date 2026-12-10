@@ -9,6 +9,7 @@ vi.mock('react-konva')
 describe('CanvasStage', () => {
   it('renders without crashing', () => {
     render(<CanvasStage />)
+    // The Stage mock renders a div[data-testid="Stage"]
     expect(screen.getByTestId('Stage')).toBeInTheDocument()
   })
 })
