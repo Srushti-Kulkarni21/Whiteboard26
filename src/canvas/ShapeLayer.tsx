@@ -132,7 +132,9 @@ function RectNode({ shape, sx, sy, sw, sh, viewport, isSelected, hideText }: Rec
   const fontSize  = (shape.fontSize ?? DEFAULT_SHAPE_FONT_SIZE) * viewport.zoom
   const align     = resolveAlign(shape)
   const textColor = autoTextColor(shape.fill)
-  const hasText   = !!shape.text
+  // Render the Text node whenever shape.text exists (even empty string after editing),
+  // using text ?? '' so Konva never receives undefined.
+  const shapeText = shape.text ?? ''
 
   return (
     <Group>
@@ -145,14 +147,13 @@ function RectNode({ shape, sx, sy, sw, sh, viewport, isSelected, hideText }: Rec
         shadowEnabled={false}
         perfectDrawEnabled={false}
       />
-      {hasText && !hideText && (
-        // Clip text to the rect bounds
+      {'text' in shape && !hideText && (
         <Group clipX={sx} clipY={sy} clipWidth={sw} clipHeight={sh}>
           <Text
             x={sx + pad} y={sy + pad}
             width={sw - pad * 2}
             height={sh - pad * 2}
-            text={shape.text}
+            text={shapeText}
             fontSize={fontSize}
             fill={textColor}
             align={align}
@@ -179,7 +180,6 @@ interface EllipseNodeProps {
 }
 
 function EllipseNode({ shape, sx, sy, sw, sh, viewport, isSelected, hideText }: EllipseNodeProps) {
-  // Inscribed text rect inside the ellipse
   const textW     = ellipseTextWidth(shape.width) * viewport.zoom
   const vPad      = shapePadding('ellipse') * 1.5 * viewport.zoom
   const textX     = sx + (sw - textW) / 2
@@ -188,7 +188,7 @@ function EllipseNode({ shape, sx, sy, sw, sh, viewport, isSelected, hideText }: 
   const fontSize  = (shape.fontSize ?? DEFAULT_SHAPE_FONT_SIZE) * viewport.zoom
   const align     = resolveAlign(shape)
   const textColor = autoTextColor(shape.fill)
-  const hasText   = !!shape.text
+  const shapeText = shape.text ?? ''
 
   return (
     <Group>
@@ -201,14 +201,12 @@ function EllipseNode({ shape, sx, sy, sw, sh, viewport, isSelected, hideText }: 
         shadowEnabled={false}
         perfectDrawEnabled={false}
       />
-      {hasText && !hideText && (
-        // Clip to the ellipse bounding box; the inscribed rect ensures text
-        // doesn't visually bleed to the corners
+      {'text' in shape && !hideText && (
         <Group clipX={sx} clipY={sy} clipWidth={sw} clipHeight={sh}>
           <Text
             x={textX} y={textY}
             width={textW} height={textH}
-            text={shape.text}
+            text={shapeText}
             fontSize={fontSize}
             fill={textColor}
             align={align}
