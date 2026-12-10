@@ -27,6 +27,11 @@ export function StylePanel() {
   const shape = shapeMap[selectionId]
   if (!shape) return null
 
+  // Non-null assertion is safe: selectionId is confirmed non-null above,
+  // and all commitShape calls are inside this component which only renders
+  // when selectionId is set.
+  const id = selectionId
+
   const fill        = 'fill'   in shape ? shape.fill   : undefined
   const stroke      = 'stroke' in shape ? (shape as { stroke?: string }).stroke : undefined
   const fontSize    = 'fontSize' in shape ? (shape as { fontSize?: number }).fontSize : undefined
@@ -35,10 +40,10 @@ export function StylePanel() {
   const hasText     = shape.type === 'text' || shape.type === 'sticky' ||
                       shape.type === 'rect' || shape.type === 'ellipse'
 
-  function setFill(color: string)      { commitShape(selectionId, { fill: color }) }
-  function setStroke(color: string)    { commitShape(selectionId, { stroke: color } as Parameters<typeof commitShape>[1]) }
-  function setFontSize(size: number)   { commitShape(selectionId, { fontSize: size }) }
-  function setAlign(a: TextAlign)      { commitShape(selectionId, { align: a }) }
+  function setFill(color: string)    { commitShape(id, { fill: color }) }
+  function setStroke(color: string)  { commitShape(id, { stroke: color } as Parameters<typeof commitShape>[1]) }
+  function setFontSize(size: number) { commitShape(id, { fontSize: size }) }
+  function setAlign(a: TextAlign)    { commitShape(id, { align: a }) }
 
   return (
     <div

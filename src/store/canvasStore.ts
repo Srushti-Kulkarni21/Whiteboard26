@@ -173,11 +173,14 @@ export const useCanvasStore = create<CanvasState>()((set, get) => {
     commitShape: (id, patch) => {
       const before = get().shapeMap[id]
       if (!before) return
-      // Capture only the keys that are actually changing for a minimal undo patch
       const afterPatch = patch as Record<string, unknown>
+      // Object.assign produces a plain object — avoids the discriminated-union
+      // index-signature error that `before as Record<string,unknown>` causes
+      // under strict builds (e.g. Vercel's tsc -b).
+      const beforeFlat = Object.assign({}, before) as unknown as Record<string, unknown>
       const beforePatch: Record<string, unknown> = {}
       for (const key of Object.keys(afterPatch)) {
-        beforePatch[key] = (before as Record<string, unknown>)[key]
+        beforePatch[key] = beforeFlat[key]
       }
       const { _updateShapeRaw } = get()
       history.push({
