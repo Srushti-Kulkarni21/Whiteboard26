@@ -21,7 +21,8 @@ import { useConnectorInteraction } from './useConnectorInteraction'
 import { hitTestHandle, handleCursor, hitTestShape, worldToScreen, screenToWorld } from '../lib/transform'
 import { hitTestConnector, routeConnector } from '../lib/connectorGeometry'
 import { Grid } from './Grid'
-import { ShapeLayer } from './ShapeLayer'
+import { StaticLayer } from './StaticLayer'
+import { ActiveLayer } from './ActiveLayer'
 import { ConnectorLayer } from './ConnectorLayer'
 import { TextEditor } from './TextEditor'
 import { QuickConnect } from './QuickConnect'
@@ -30,6 +31,7 @@ import { MindMapLayer } from './MindMapLayer'
 import { MindMapCollapseOverlay } from './MindMapCollapseOverlay'
 import { useMindMapInteraction } from './useMindMapInteraction'
 import { useMindMapStore } from '../store/mindMapStore'
+import { PerfOverlay } from './PerfOverlay'
 import type { ConnectorShape, FlowShape } from '../lib/types'
 import type { Guide } from '../lib/smartGuides'
 import type { ShapePickerState } from './ShapePicker'
@@ -53,6 +55,7 @@ export function CanvasStage() {
     onKeyDown, onKeyUp, onWheel,
     onPointerDown, onPointerMove, onPointerUp,
     onDoubleClick,
+    activeShapeId,
   } = useCanvasInteraction(setGuides, setShapePicker, gridSnap)
 
   const {
@@ -198,7 +201,13 @@ export function CanvasStage() {
     >
       <Stage width={size.width} height={size.height} listening={false}>
         <Grid width={size.width} height={size.height} viewport={viewport} />
-        <ShapeLayer viewport={viewport} />
+        <StaticLayer
+          viewport={viewport}
+          screenWidth={size.width}
+          screenHeight={size.height}
+          activeShapeId={activeShapeId}
+        />
+        <ActiveLayer viewport={viewport} activeShapeId={activeShapeId} />
         <ConnectorLayer
           viewport={viewport}
           highlightShapeId={hoverShapeId}
@@ -243,6 +252,9 @@ export function CanvasStage() {
           {toolLabel[activeTool]}
         </div>
       )}
+
+      {/* Dev performance overlay */}
+      <PerfOverlay screenWidth={size.width} screenHeight={size.height} />
     </div>
   )
 }

@@ -13,7 +13,7 @@
  *   • Smart alignment guides during move (passed back via setGuides callback)
  */
 
-import { useCallback, useRef } from 'react'
+import { useCallback, useRef, useState } from 'react'
 import {
   useCanvasStore,
   makeRectPayload, makeRoundedRectPayload, makeEllipsePayload,
@@ -122,7 +122,13 @@ export function useCanvasInteraction(
     dupSourceId?: string
   } | null>(null)
 
-  const spaceDown = useRef(false)
+  // The shape id currently being moved/resized — drives ActiveLayer
+  const [activeShapeId, setActiveShapeId] = useState<string | null>(null)
+
+  const spaceDown    = useRef(false)
+  // RAF throttle — prevents doing layout work more than once per frame
+  const rafPending   = useRef(false)
+  const pendingEvent = useRef<React.PointerEvent<HTMLDivElement> | null>(null)
 
   // -------------------------------------------------------------------------
   // Keyboard
@@ -263,6 +269,7 @@ export function useCanvasInteraction(
               shapeId: sel.id, handle: h,
               origBounds: { x: sel.x, y: sel.y, width: sel.width, height: sel.height },
             }
+            setActiveShapeId(sel.id)
             return
           }
         }
@@ -297,6 +304,7 @@ export function useCanvasInteraction(
             shapeOrigX: copy.x, shapeOrigY: copy.y,
             isDuplicate: true, dupSourceId: hit,
           }
+          setActiveShapeId(newId)
           return
         }
 
@@ -307,6 +315,7 @@ export function useCanvasInteraction(
           shapeId: hit,
           shapeOrigX: s.x, shapeOrigY: s.y,
         }
+        setActiveShapeId(hit)
       } else {
         if (isEditing) stopEditing()
         setSelection(null)
@@ -338,9 +347,9 @@ export function useCanvasInteraction(
   }, [setGuides, setShapePicker, gridSnap])
 
   // -------------------------------------------------------------------------
-  // Pointer move
+  // Pointer move — RAF-throttled so work runs at most once per frame
   // -------------------------------------------------------------------------
-  const onPointerMove = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+  const doPointerMove = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
     if (!drag.current) return
     const rect  = e.currentTarget.getBoundingClientRect()
     const sx    = e.clientX - rect.left
@@ -423,6 +432,21 @@ export function useCanvasInteraction(
     }
   }, [setGuides, setShapePicker, gridSnap])
 
+  // RAF-throttled wrapper — fires doPointerMove at most once per animation frame
+  const onPointerMove = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    // Store the event (synthetic events are pooled; persist before RAF fires)
+    e.persist?.()
+    pendingEvent.current = e
+    if (!rafPending.current) {
+      rafPending.current = true
+      requestAnimationFrame(() => {
+        rafPending.current = false
+        const ev = pendingEvent.current
+        if (ev) doPointerMove(ev)
+      })
+    }
+  }, [doPointerMove])
+
   // -------------------------------------------------------------------------
   // Pointer up
   // -------------------------------------------------------------------------
@@ -430,6 +454,7 @@ export function useCanvasInteraction(
     if (!drag.current) return
     const d = drag.current
     drag.current = null
+    setActiveShapeId(null)
     setGuides([]) // clear guides on release
 
     const { viewport, shapeMap, commitDelete, setActiveTool, setSelection } =
@@ -529,5 +554,6 @@ export function useCanvasInteraction(
     onKeyDown, onKeyUp, onWheel,
     onPointerDown, onPointerMove, onPointerUp,
     onDoubleClick,
+    activeShapeId,
   }
 }
