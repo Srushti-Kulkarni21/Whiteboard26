@@ -26,6 +26,10 @@ import { ConnectorLayer } from './ConnectorLayer'
 import { TextEditor } from './TextEditor'
 import { QuickConnect } from './QuickConnect'
 import { ShapePicker } from './ShapePicker'
+import { MindMapLayer } from './MindMapLayer'
+import { MindMapCollapseOverlay } from './MindMapCollapseOverlay'
+import { useMindMapInteraction } from './useMindMapInteraction'
+import { useMindMapStore } from '../store/mindMapStore'
 import type { ConnectorShape, FlowShape } from '../lib/types'
 import type { Guide } from '../lib/smartGuides'
 import type { ShapePickerState } from './ShapePicker'
@@ -57,6 +61,8 @@ export function CanvasStage() {
     onConnectorPointerUp,
   } = useConnectorInteraction()
 
+  const { onMindMapKeyDown } = useMindMapInteraction()
+  const mindMapActive = useMindMapStore((s) => s.active)
   const isConnectorTool = activeTool === 'connector'
 
   // Track container size
@@ -171,7 +177,7 @@ export function CanvasStage() {
         outline: 'none', background: '#f8fafc',
         cursor, userSelect: 'none', WebkitUserSelect: 'none',
       }}
-      onKeyDown={onKeyDown}
+      onKeyDown={(e) => { if (mindMapActive) { onMindMapKeyDown(e); if (e.defaultPrevented) return } onKeyDown(e) }}
       onKeyUp={onKeyUp}
       onWheel={onWheel}
       onPointerDown={isConnectorTool ? onConnectorPointerDown : onPointerDown}
@@ -198,10 +204,14 @@ export function CanvasStage() {
           highlightShapeId={hoverShapeId}
           showAllAnchors={isConnectorTool}
         />
+        <MindMapLayer viewport={viewport} />
       </Stage>
 
       {/* Smart alignment guide lines */}
       <GuideLines />
+
+      {/* Mind map collapse toggles */}
+      <MindMapCollapseOverlay viewport={viewport} />
 
       {/* Quick-connect "+" handles on selected shape */}
       {quickConnectShape && (

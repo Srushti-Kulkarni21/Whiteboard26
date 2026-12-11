@@ -1,10 +1,14 @@
 /**
  * Floating toolbar — bottom center.
- * Undo/Redo + all drawing tools including connector and flowchart shapes.
+ * Undo/Redo + all drawing tools + Mind Map template button.
  */
 
 import { useCanvasStore } from '../store/canvasStore'
+import { useMindMapStore } from '../store/mindMapStore'
+import { runTidyLayout } from '../canvas/useMindMapInteraction'
 import type { ToolName } from '../lib/types'
+import type { RoundedRectShape } from '../lib/types'
+import { nanoid } from '../store/canvasStore'
 
 interface Tool { name: ToolName; label: string; icon: string; title: string }
 
@@ -39,6 +43,37 @@ export function Toolbar() {
   const redo   = useCanvasStore((s) => s.redo)
   const canUndo = useCanvasStore((s) => s.canUndo())
   const canRedo = useCanvasStore((s) => s.canRedo())
+  const mindMapActive = useMindMapStore((s) => s.active)
+  const deactivateMindMap = useMindMapStore((s) => s.deactivateMindMap)
+
+  function createMindMap() {
+    const { history, _addShapeRaw, _removeShapeRaw, setSelection, startEditing } =
+      useCanvasStore.getState()
+    const { activateMindMap, deactivateMindMap: deact } = useMindMapStore.getState()
+
+    const rootId = nanoid()
+    const root: RoundedRectShape = {
+      id: rootId, type: 'rounded-rect',
+      x: -90, y: -25, width: 180, height: 50,
+      fill: '#1a1a2e', stroke: '#1a1a2e',
+      text: 'Central topic', fontSize: 16, align: 'center',
+    }
+
+    history.push({
+      label: 'create mind map',
+      do: () => {
+        _addShapeRaw(root)
+        activateMindMap(rootId)
+      },
+      undo: () => {
+        _removeShapeRaw(rootId)
+        deact()
+      },
+    })
+    useCanvasStore.setState({})
+    setSelection(rootId)
+    setTimeout(() => startEditing(rootId), 16)
+  }
 
   return (
     <div style={{
@@ -64,6 +99,16 @@ export function Toolbar() {
           </button>
         )
       })}
+      <div style={{ width: 1, height: 32, background: '#e2e8f0', margin: '0 2px' }} />
+      {/* Mind map controls */}
+      {!mindMapActive ? (
+        <ActionButton icon="🧠" label="Mind map" title="New mind map" disabled={false} onClick={createMindMap} />
+      ) : (
+        <>
+          <ActionButton icon="✦" label="Tidy" title="Tidy layout" disabled={false} onClick={runTidyLayout} />
+          <ActionButton icon="✕" label="Exit map" title="Exit mind map mode" disabled={false} onClick={deactivateMindMap} />
+        </>
+      )}
     </div>
   )
 }
