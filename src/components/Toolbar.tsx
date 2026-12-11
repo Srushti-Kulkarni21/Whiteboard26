@@ -1,114 +1,66 @@
 /**
  * Floating toolbar — bottom center.
- * Drawing tools + undo/redo buttons.
+ * Undo/Redo + all drawing tools including connector and flowchart shapes.
  */
 
 import { useCanvasStore } from '../store/canvasStore'
 import type { ToolName } from '../lib/types'
 
-interface Tool {
-  name: ToolName
-  label: string
-  icon: string
-  title: string
-}
+interface Tool { name: ToolName; label: string; icon: string; title: string }
 
 const TOOLS: Tool[] = [
-  { name: 'select',  label: 'Select',  icon: '↖',  title: 'Select (V)' },
-  { name: 'rect',    label: 'Rect',    icon: '▭',  title: 'Rectangle (R)' },
-  { name: 'ellipse', label: 'Ellipse', icon: '◯',  title: 'Ellipse (E)' },
-  { name: 'text',    label: 'Text',    icon: 'T',   title: 'Text (T)' },
-  { name: 'sticky',  label: 'Sticky',  icon: '📝',  title: 'Sticky note (S)' },
+  { name: 'select',       label: 'Select',    icon: '↖',  title: 'Select (V)' },
+  { name: 'connector',    label: 'Connect',   icon: '↗',  title: 'Connector (C)' },
+  { name: 'rect',         label: 'Rect',      icon: '▭',  title: 'Rectangle (R)' },
+  { name: 'rounded-rect', label: 'Round',     icon: '▢',  title: 'Rounded rect' },
+  { name: 'ellipse',      label: 'Ellipse',   icon: '◯',  title: 'Ellipse (E)' },
+  { name: 'diamond',      label: 'Diamond',   icon: '◇',  title: 'Diamond' },
+  { name: 'parallelogram',label: 'Parallel',  icon: '▱',  title: 'Parallelogram' },
+  { name: 'cylinder',     label: 'DB',        icon: '⛃',  title: 'Cylinder / DB' },
+  { name: 'document',     label: 'Doc',       icon: '📄',  title: 'Document' },
+  { name: 'pill',         label: 'Pill',      icon: '⬭',  title: 'Pill / Terminal' },
+  { name: 'text',         label: 'Text',      icon: 'T',   title: 'Text (T)' },
+  { name: 'sticky',       label: 'Sticky',    icon: '📝',  title: 'Sticky note (S)' },
 ]
 
 const BTN: React.CSSProperties = {
-  display: 'flex',
-  flexDirection: 'column',
-  alignItems: 'center',
-  justifyContent: 'center',
-  gap: 2,
-  width: 52,
-  height: 52,
-  padding: 0,
-  border: 'none',
-  borderRadius: 8,
-  background: 'transparent',
-  cursor: 'pointer',
-  fontSize: 18,
-  lineHeight: 1,
+  display: 'flex', flexDirection: 'column', alignItems: 'center',
+  justifyContent: 'center', gap: 2,
+  width: 44, height: 48, padding: 0,
+  border: 'none', borderRadius: 8, background: 'transparent',
+  cursor: 'pointer', fontSize: 16, lineHeight: 1,
   transition: 'background 0.12s, color 0.12s, opacity 0.12s',
 }
 
 export function Toolbar() {
-  const activeTool = useCanvasStore((s) => s.activeTool)
+  const activeTool    = useCanvasStore((s) => s.activeTool)
   const setActiveTool = useCanvasStore((s) => s.setActiveTool)
-  const undo = useCanvasStore((s) => s.undo)
-  const redo = useCanvasStore((s) => s.redo)
+  const undo   = useCanvasStore((s) => s.undo)
+  const redo   = useCanvasStore((s) => s.redo)
   const canUndo = useCanvasStore((s) => s.canUndo())
   const canRedo = useCanvasStore((s) => s.canRedo())
 
   return (
-    <div
-      style={{
-        position: 'fixed',
-        bottom: 24,
-        left: '50%',
-        transform: 'translateX(-50%)',
-        display: 'flex',
-        gap: 4,
-        padding: '6px 8px',
-        background: 'white',
-        border: '1px solid #e2e8f0',
-        borderRadius: 12,
-        boxShadow: '0 4px 24px rgba(0,0,0,0.10), 0 1px 4px rgba(0,0,0,0.06)',
-        zIndex: 100,
-        userSelect: 'none',
-        alignItems: 'center',
-      }}
-    >
-      {/* Undo / Redo */}
-      <ActionButton
-        icon="↩"
-        label="Undo"
-        title="Undo (Ctrl+Z)"
-        disabled={!canUndo}
-        onClick={undo}
-      />
-      <ActionButton
-        icon="↪"
-        label="Redo"
-        title="Redo (Ctrl+Shift+Z)"
-        disabled={!canRedo}
-        onClick={redo}
-      />
-
-      {/* Divider */}
-      <div style={{ width: 1, height: 32, background: '#e2e8f0', margin: '0 4px' }} />
-
-      {/* Drawing tools */}
+    <div style={{
+      position: 'fixed', bottom: 24, left: '50%', transform: 'translateX(-50%)',
+      display: 'flex', gap: 2, padding: '4px 8px',
+      background: 'white', border: '1px solid #e2e8f0', borderRadius: 12,
+      boxShadow: '0 4px 24px rgba(0,0,0,0.10)', zIndex: 100,
+      userSelect: 'none', alignItems: 'center', flexWrap: 'wrap', maxWidth: '95vw',
+    }}>
+      <ActionButton icon="↩" label="Undo" title="Undo (Ctrl+Z)"        disabled={!canUndo} onClick={undo} />
+      <ActionButton icon="↪" label="Redo" title="Redo (Ctrl+Shift+Z)"  disabled={!canRedo} onClick={redo} />
+      <div style={{ width: 1, height: 32, background: '#e2e8f0', margin: '0 2px' }} />
       {TOOLS.map((tool) => {
         const active = activeTool === tool.name
         return (
-          <button
-            key={tool.name}
-            title={tool.title}
-            onClick={() => setActiveTool(tool.name)}
-            style={{
-              ...BTN,
-              background: active ? '#3b82f6' : 'transparent',
-              color: active ? 'white' : '#475569',
-            }}
-            onMouseEnter={(e) => {
-              if (!active) (e.currentTarget as HTMLButtonElement).style.background = '#f1f5f9'
-            }}
-            onMouseLeave={(e) => {
-              if (!active) (e.currentTarget as HTMLButtonElement).style.background = 'transparent'
-            }}
+          <button key={tool.name} title={tool.title} onClick={() => setActiveTool(tool.name)}
+            style={{ ...BTN, background: active ? '#3b82f6' : 'transparent', color: active ? 'white' : '#475569' }}
+            onMouseEnter={(e) => { if (!active) (e.currentTarget as HTMLButtonElement).style.background = '#f1f5f9' }}
+            onMouseLeave={(e) => { if (!active) (e.currentTarget as HTMLButtonElement).style.background = 'transparent' }}
           >
-            <span style={{ fontSize: 20 }}>{tool.icon}</span>
-            <span style={{ fontSize: 10, fontWeight: 500, letterSpacing: 0.2 }}>
-              {tool.label}
-            </span>
+            <span style={{ fontSize: 16 }}>{tool.icon}</span>
+            <span style={{ fontSize: 9, fontWeight: 500 }}>{tool.label}</span>
           </button>
         )
       })}
@@ -116,31 +68,17 @@ export function Toolbar() {
   )
 }
 
-function ActionButton({
-  icon, label, title, disabled, onClick,
-}: {
+function ActionButton({ icon, label, title, disabled, onClick }: {
   icon: string; label: string; title: string; disabled: boolean; onClick: () => void
 }) {
   return (
-    <button
-      title={title}
-      disabled={disabled}
-      onClick={onClick}
-      style={{
-        ...BTN,
-        color: disabled ? '#cbd5e1' : '#475569',
-        opacity: disabled ? 0.5 : 1,
-        cursor: disabled ? 'default' : 'pointer',
-      }}
-      onMouseEnter={(e) => {
-        if (!disabled) (e.currentTarget as HTMLButtonElement).style.background = '#f1f5f9'
-      }}
-      onMouseLeave={(e) => {
-        (e.currentTarget as HTMLButtonElement).style.background = 'transparent'
-      }}
+    <button title={title} disabled={disabled} onClick={onClick}
+      style={{ ...BTN, color: disabled ? '#cbd5e1' : '#475569', opacity: disabled ? 0.5 : 1, cursor: disabled ? 'default' : 'pointer' }}
+      onMouseEnter={(e) => { if (!disabled) (e.currentTarget as HTMLButtonElement).style.background = '#f1f5f9' }}
+      onMouseLeave={(e) => { (e.currentTarget as HTMLButtonElement).style.background = 'transparent' }}
     >
-      <span style={{ fontSize: 18 }}>{icon}</span>
-      <span style={{ fontSize: 10, fontWeight: 500 }}>{label}</span>
+      <span style={{ fontSize: 16 }}>{icon}</span>
+      <span style={{ fontSize: 9, fontWeight: 500 }}>{label}</span>
     </button>
   )
 }

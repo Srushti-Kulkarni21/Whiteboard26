@@ -8,7 +8,10 @@
 import { useCallback, useRef } from 'react'
 import {
   useCanvasStore,
-  makeRectPayload, makeEllipsePayload, makeTextPayload, makeStickyPayload,
+  makeRectPayload, makeRoundedRectPayload, makeEllipsePayload,
+  makeDiamondPayload, makeParallelogramPayload, makeCylinderPayload,
+  makeDocumentPayload, makePillPayload,
+  makeTextPayload, makeStickyPayload,
 } from '../store/canvasStore'
 import {
   screenToWorld, zoomAroundPoint,
@@ -19,7 +22,7 @@ import type { HandleIndex, ShapePatch } from '../lib/types'
 const MIN_DRAG_SIZE = 4
 
 function shapeIsEditable(type: string): boolean {
-  return type === 'text' || type === 'sticky' || type === 'rect' || type === 'ellipse'
+  return type !== 'connector'
 }
 
 function isEditingText(e: React.KeyboardEvent): boolean {
@@ -77,11 +80,12 @@ export function useCanvasInteraction() {
     // Tool shortcuts
     if (!e.ctrlKey && !e.metaKey && !e.altKey) {
       switch (e.key.toLowerCase()) {
-        case 'v': e.preventDefault(); setActiveTool('select');  return
-        case 'r': e.preventDefault(); setActiveTool('rect');    return
-        case 'e': e.preventDefault(); setActiveTool('ellipse'); return
-        case 't': e.preventDefault(); setActiveTool('text');    return
-        case 's': e.preventDefault(); setActiveTool('sticky');  return
+        case 'v': e.preventDefault(); setActiveTool('select');      return
+        case 'r': e.preventDefault(); setActiveTool('rect');        return
+        case 'e': e.preventDefault(); setActiveTool('ellipse');     return
+        case 't': e.preventDefault(); setActiveTool('text');        return
+        case 's': e.preventDefault(); setActiveTool('sticky');      return
+        case 'c': e.preventDefault(); setActiveTool('connector');   return
       }
     }
 
@@ -166,7 +170,7 @@ export function useCanvasInteraction() {
     if (activeTool === 'select') {
       if (selection.id && !isEditing) {
         const sel = shapeMap[selection.id]
-        if (sel) {
+        if (sel && sel.type !== 'connector') {
           const h = hitTestHandle(sel, sx, sy, viewport)
           if (h) {
             drag.current = {
@@ -194,6 +198,10 @@ export function useCanvasInteraction() {
           shapeIds: [...s.shapeIds.filter((id) => id !== hit), hit],
         }))
         const s = shapeMap[hit]!
+        if (s.type === 'connector') {
+          drag.current = null
+          return
+        }
         drag.current = {
           type: 'move',
           startScreenX: sx, startScreenY: sy,
@@ -264,6 +272,12 @@ export function useCanvasInteraction() {
         // Create the shape committed (undoable) on first significant move
         const payload = activeTool === 'rect'
           ? makeRectPayload(x, y, w, h)
+          : activeTool === 'rounded-rect' ? makeRoundedRectPayload(x, y, w, h)
+          : activeTool === 'diamond'      ? makeDiamondPayload(x, y, w, h)
+          : activeTool === 'parallelogram' ? makeParallelogramPayload(x, y, w, h)
+          : activeTool === 'cylinder'     ? makeCylinderPayload(x, y, w, h)
+          : activeTool === 'document'     ? makeDocumentPayload(x, y, w, h)
+          : activeTool === 'pill'         ? makePillPayload(x, y, w, h)
           : makeEllipsePayload(x, y, w, h)
         const id = commitAdd(payload)
         drag.current.shapeId = id
@@ -334,7 +348,7 @@ export function useCanvasInteraction() {
 
     if (d.type === 'move' && d.shapeId) {
       const shape = shapeMap[d.shapeId]
-      if (shape && d.shapeOrigX !== undefined && d.shapeOrigY !== undefined) {
+      if (shape && shape.type !== 'connector' && d.shapeOrigX !== undefined && d.shapeOrigY !== undefined) {
         const moved: ShapePatch = { x: shape.x, y: shape.y }
         const original: ShapePatch = { x: d.shapeOrigX, y: d.shapeOrigY }
         // Only push if actually moved
@@ -365,7 +379,7 @@ export function useCanvasInteraction() {
 
     if (d.type === 'resize' && d.shapeId && d.origBounds) {
       const shape = shapeMap[d.shapeId]
-      if (shape) {
+      if (shape && shape.type !== 'connector') {
         const finalBounds: ShapePatch = {
           x: shape.x, y: shape.y, width: shape.width, height: shape.height,
         }

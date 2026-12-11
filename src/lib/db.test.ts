@@ -106,7 +106,7 @@ describe('save/load round trip', () => {
     }
     await saveBoard(testDb, shapeMap, ['r1'])
     const loaded = await loadBoard(testDb)
-    const rect = loaded!.shapeMap['r1'] as typeof shapeMap['r1']
+    const rect = loaded!.shapeMap['r1'] as { text?: string; align?: string }
     expect(rect.text).toBe('label')
     expect(rect.align).toBe('center')
   })

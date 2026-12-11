@@ -78,6 +78,7 @@ export function hitTestShape(
   screenY: number,
   viewport: Viewport,
 ): boolean {
+  if (shape.type === 'connector') return false   // connectors use hitTestConnector
   const { x: sx, y: sy } = worldToScreen(shape.x, shape.y, viewport)
   const sw = shape.width * viewport.zoom
   const sh = shape.height * viewport.zoom
@@ -119,6 +120,7 @@ export interface HandleInfo {
 
 /** Returns the 8 resize handle positions for a shape in screen space. */
 export function getHandles(shape: Shape, viewport: Viewport): HandleInfo[] {
+  if (shape.type === 'connector') return []
   const { x: sx, y: sy } = worldToScreen(shape.x, shape.y, viewport)
   const sw = shape.width * viewport.zoom
   const sh = shape.height * viewport.zoom
