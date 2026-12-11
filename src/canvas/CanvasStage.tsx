@@ -1,13 +1,16 @@
 /**
  * Root canvas component.
- * Owns the container div, the Konva Stage, and all interaction handlers.
  *
  * Layer order (bottom → top):
- *   1. Grid         — dot-grid background
- *   2. ShapeLayer   — all non-connector shapes
+ *   1. Grid           — dot-grid background
+ *   2. ShapeLayer     — flowchart shapes
  *   3. ConnectorLayer — connectors, arrowheads, anchor highlights
  *
- * TextEditor is a DOM overlay positioned above everything.
+ * DOM overlays (above Konva, below toolbar):
+ *   • SmartGuides     — alignment guide lines
+ *   • QuickConnect    — "+" handles on hovered/selected shape
+ *   • TextEditor      — inline textarea
+ *   • ShapePicker     — command palette on empty double-click
  */
 
 import { useEffect, useRef, useState } from 'react'
@@ -15,27 +18,38 @@ import { Stage } from 'react-konva'
 import { useCanvasStore } from '../store/canvasStore'
 import { useCanvasInteraction } from './useCanvasInteraction'
 import { useConnectorInteraction } from './useConnectorInteraction'
-import { hitTestHandle, handleCursor, hitTestShape, worldToScreen } from '../lib/transform'
+import { hitTestHandle, handleCursor, hitTestShape, worldToScreen, screenToWorld } from '../lib/transform'
 import { hitTestConnector, routeConnector } from '../lib/connectorGeometry'
 import { Grid } from './Grid'
 import { ShapeLayer } from './ShapeLayer'
 import { ConnectorLayer } from './ConnectorLayer'
 import { TextEditor } from './TextEditor'
-import type { ConnectorShape } from '../lib/types'
+import { QuickConnect } from './QuickConnect'
+import { ShapePicker } from './ShapePicker'
+import type { ConnectorShape, FlowShape } from '../lib/types'
+import type { Guide } from '../lib/smartGuides'
+import type { ShapePickerState } from './ShapePicker'
+
+const GUIDE_COLOR = '#3b82f6'
 
 export function CanvasStage() {
   const containerRef = useRef<HTMLDivElement>(null)
   const [size, setSize] = useState({ width: window.innerWidth, height: window.innerHeight })
-  const [hoverShapeId, setHoverShapeId] = useState<string | null>(null)
+  const [hoverShapeId,  setHoverShapeId]  = useState<string | null>(null)
+  const [guides,        setGuides]        = useState<Guide[]>([])
+  const [gridSnap,      _setGridSnap]     = useState(false)
+  const [shapePicker,   setShapePicker]   = useState<ShapePickerState>({ open: false, screenX: 0, screenY: 0 })
 
   const viewport    = useCanvasStore((s) => s.viewport)
   const activeTool  = useCanvasStore((s) => s.activeTool)
+  const selection   = useCanvasStore((s) => s.selection)
+  const shapeMap    = useCanvasStore((s) => s.shapeMap)
 
   const {
     onKeyDown, onKeyUp, onWheel,
     onPointerDown, onPointerMove, onPointerUp,
     onDoubleClick,
-  } = useCanvasInteraction()
+  } = useCanvasInteraction(setGuides, setShapePicker, gridSnap)
 
   const {
     onConnectorPointerDown,
@@ -57,54 +71,86 @@ export function CanvasStage() {
     return () => obs.disconnect()
   }, [])
 
+  // -------------------------------------------------------------------------
   // Dynamic cursor
+  // -------------------------------------------------------------------------
   const [cursor, setCursor] = useState('default')
 
   function computeCursor(e: React.MouseEvent<HTMLDivElement>): string {
     if (isConnectorTool) return 'crosshair'
-    const { viewport: vp, activeTool: tool, selection: sel, shapeMap } = useCanvasStore.getState()
+    const { viewport: vp, activeTool: tool, selection: sel, shapeMap: sm, shapeIds } =
+      useCanvasStore.getState()
     const rect = e.currentTarget.getBoundingClientRect()
     const sx = e.clientX - rect.left
     const sy = e.clientY - rect.top
+    const world = screenToWorld(sx, sy, vp)
 
     if (tool !== 'select') return 'crosshair'
+
     if (sel.id) {
-      const shape = shapeMap[sel.id]
+      const shape = sm[sel.id]
       if (shape && shape.type !== 'connector') {
         const h = hitTestHandle(shape, sx, sy, vp)
         if (h) return handleCursor(h)
         if (hitTestShape(shape, sx, sy, vp)) return 'move'
       }
       if (shape?.type === 'connector') {
-        // Check endpoint drag handles (world-space points)
-        const { points } = routeConnector(shape as ConnectorShape, shapeMap)
-        const fromSx = worldToScreen(points[0]!, points[1]!, vp).x
-        const fromSy = worldToScreen(points[0]!, points[1]!, vp).y
-        const toSx   = worldToScreen(points[points.length - 2]!, points[points.length - 1]!, vp).x
-        const toSy   = worldToScreen(points[points.length - 2]!, points[points.length - 1]!, vp).y
-        const hit = 12
-        if (Math.hypot(sx - fromSx, sy - fromSy) < hit || Math.hypot(sx - toSx, sy - toSy) < hit) {
+        const { points } = routeConnector(shape as ConnectorShape, sm)
+        const ep = (i: number) => worldToScreen(points[i]!, points[i + 1]!, vp)
+        const p0 = ep(0)
+        const pN = ep(points.length - 2)
+        if (Math.hypot(sx - p0.x, sy - p0.y) < 12 || Math.hypot(sx - pN.x, sy - pN.y) < 12)
           return 'grab'
-        }
         return 'move'
       }
     }
 
-    // Check if hovering over a connector
-    const { shapeIds } = useCanvasStore.getState()
-    const { viewport: vp2, shapeMap: sm } = useCanvasStore.getState()
-    const rect2 = e.currentTarget.getBoundingClientRect()
-    const sx2 = e.clientX - rect2.left
-    const sy2 = e.clientY - rect2.top
-    const world = { x: sx2 / vp2.zoom + vp2.x, y: sy2 / vp2.zoom + vp2.y }
     for (let i = shapeIds.length - 1; i >= 0; i--) {
       const s = sm[shapeIds[i]!]
-      if (s?.type === 'connector' && hitTestConnector(s as ConnectorShape, sm, world)) {
+      if (s?.type === 'connector' && hitTestConnector(s as ConnectorShape, sm, world))
         return 'pointer'
-      }
     }
-
     return 'default'
+  }
+
+  // -------------------------------------------------------------------------
+  // QuickConnect visibility: show on selected FlowShape in select mode
+  // -------------------------------------------------------------------------
+  const quickConnectShape: FlowShape | null = (() => {
+    if (activeTool !== 'select' || !selection.id) return null
+    const s = shapeMap[selection.id]
+    if (!s || s.type === 'connector') return null
+    return s as FlowShape
+  })()
+
+  // -------------------------------------------------------------------------
+  // Smart guide lines (DOM overlay)
+  // -------------------------------------------------------------------------
+  function GuideLines() {
+    if (guides.length === 0) return null
+    return (
+      <>
+        {guides.map((g, i) => {
+          if (g.axis === 'x') {
+            const sx = worldToScreen(g.value, 0, viewport).x
+            return (
+              <div key={i} style={{
+                position: 'absolute', left: sx, top: 0, width: 1, height: '100%',
+                background: GUIDE_COLOR, opacity: 0.7, pointerEvents: 'none', zIndex: 15,
+              }} />
+            )
+          } else {
+            const sy = worldToScreen(0, g.value, viewport).y
+            return (
+              <div key={i} style={{
+                position: 'absolute', top: sy, left: 0, height: 1, width: '100%',
+                background: GUIDE_COLOR, opacity: 0.7, pointerEvents: 'none', zIndex: 15,
+              }} />
+            )
+          }
+        })}
+      </>
+    )
   }
 
   const toolLabel: Record<string, string> = {
@@ -154,8 +200,29 @@ export function CanvasStage() {
         />
       </Stage>
 
+      {/* Smart alignment guide lines */}
+      <GuideLines />
+
+      {/* Quick-connect "+" handles on selected shape */}
+      {quickConnectShape && (
+        <QuickConnect
+          shape={quickConnectShape}
+          viewport={viewport}
+          containerRef={containerRef as React.RefObject<HTMLDivElement>}
+        />
+      )}
+
+      {/* Inline text editor */}
       <TextEditor viewport={viewport} />
 
+      {/* Shape picker palette */}
+      <ShapePicker
+        state={shapePicker}
+        viewport={viewport}
+        onClose={() => setShapePicker({ open: false, screenX: 0, screenY: 0 })}
+      />
+
+      {/* Tool hint */}
       {activeTool !== 'select' && toolLabel[activeTool] && (
         <div style={{
           position: 'absolute', top: 12, left: '50%', transform: 'translateX(-50%)',

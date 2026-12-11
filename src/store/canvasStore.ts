@@ -63,6 +63,8 @@ export interface CanvasState {
   commitAdd: (shape: Omit<Shape, 'id'>) => string
   commitShape: (id: string, patch: ShapePatch) => void
   commitDelete: (id: string) => void
+  /** Duplicate a shape at an offset. Returns the new id. */
+  commitDuplicate: (id: string, dx?: number, dy?: number) => string | null
 
   // ---- Undo / redo ---------------------------------------------------------
   undo: () => void
@@ -218,9 +220,27 @@ export const useCanvasStore = create<CanvasState>()((set, get) => {
       })
     },
 
+    commitDuplicate: (id, dx = 20, dy = 20) => {
+      const original = get().shapeMap[id]
+      if (!original) return null
+      const newId = nanoid()
+      let copy: Shape
+      if (original.type === 'connector') {
+        copy = { ...original, id: newId }
+      } else {
+        copy = { ...original, id: newId, x: original.x + dx, y: original.y + dy }
+      }
+      const { _addShapeRaw, _removeShapeRaw } = get()
+      history.push({
+        label: `duplicate ${original.type}`,
+        do:   () => { _addShapeRaw(copy) },
+        undo: () => { _removeShapeRaw(newId) },
+      })
+      return newId
+    },
+
     // -------------------------------------------------------------------------
-    // Undo / redo
-    // -------------------------------------------------------------------------
+    // Undo / redo    // -------------------------------------------------------------------------
 
     undo: () => { history.undo(); set({}) },
     redo: () => { history.redo(); set({}) },
